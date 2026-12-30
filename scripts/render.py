@@ -1,21 +1,23 @@
 #!/usr/bin/env python3
 """Offline fixed-script renderer for `handwritten-column-diary` (a13 · 在碎片生活里埋藏不芽的甜).
 
-Generates an 810x1080 (3:4) @ 30fps H.264 MP4 horizontal-sliding photo diary:
-  - Full-bleed vertical photos with gentle Ken Burns drift and quintic horizontal slide transitions
-    during the last 12 frames of each page (default 80 frames / 2.67s per page).
-  - Vibrant tilted vertical handwritten English column (Schoolbell / IndieFlower, 2x supersampled)
-    cycling vivid editorial marker colors with crisp readability shadow.
-  - Delicate two-line Chinese/English subtitle anchored cleanly at the bottom over a soft dark veil.
-  - Graceful 1..N multi-photo support (auto-cycles with varied crop focus when fewer photos than pages).
-  - Clean audio policy: uses explicit `bgm_path` or bundled `assets/reference.m4a` when present,
-    otherwise outputs clean silent MP4 (`-an`), never synthesized beeps/pads.
+Generates an 810x1080 (3:4) @ 30fps H.264 MP4 horizontal-sliding photo & video diary:
+  - Unlimited 1..N mixed photo & video support (photos use gentle Ken Burns push-in; video clips
+    decode live 30fps frames cleanly via ffmpeg with automatic seamless looping if shorter than page).
+  - Authentic tilted handwritten Chinese vertical column (ZCOOLKuaiLe / LongCang, 2x supersampled)
+    with full English handwriting fallback (Schoolbell / IndieFlower), cycling vivid marker colors
+    (#fff078, #3a6bff, #ff9e5e, #ff69a8, #3dff9a, #9fc2ff) and strictly clamped inside safe margins
+    for guaranteed ZERO edge clipping.
+  - Clean two-line Chinese diary note (NotoSansSC-Bold) over a delicate bottom dark veil.
+  - Smooth quintic horizontal slide transitions during the last 12 frames of each page.
+  - Clean audio policy: explicit `bgm_path` or bundled `assets/reference.m4a`, else silent (`-an`).
 """
 from __future__ import annotations
 
 import argparse
 import json
 import math
+import re
 import shutil
 import subprocess
 import sys
@@ -35,22 +37,26 @@ CANVAS_H = 1080
 FPS = 30
 DEFAULT_FRAMES_PER_PAGE = 80
 DEFAULT_SLIDE_FRAMES = 12
-MAX_DEFAULT_PAGES = 11
+FULL_REEL_MIN_PAGES = 11
+
+VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"}
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 FONTS_DIR = SKILL_ROOT / "assets" / "fonts"
+FONT_KUAILE = FONTS_DIR / "ZCOOLKuaiLe-Regular.ttf"
+FONT_LONGCANG = FONTS_DIR / "LongCang-Regular.ttf"
+FONT_NOTO_SC = FONTS_DIR / "NotoSansSC-Bold.ttf"
 FONT_SCHOOLBELL = FONTS_DIR / "Schoolbell-Regular.ttf"
 FONT_INDIE = FONTS_DIR / "IndieFlower-Regular.ttf"
-FONT_NOTO_SC = FONTS_DIR / "NotoSansSC-Bold.ttf"
 
-# Faithful vivid marker palette inspired by a13 reference strip
+# Vivid diary marker ink palette faithful to a13 reference strip
 DEFAULT_COLORS = [
     "#fff078",  # vivid lemon yellow
-    "#3b62ff",  # electric cobalt blue
-    "#ffb280",  # warm tangerine peach
-    "#ff6b9d",  # bright rose pink
-    "#29ff82",  # vivid mint green
-    "#a5bdff",  # soft periwinkle sky
+    "#3a6bff",  # electric cobalt blue
+    "#ff9e5e",  # warm tangerine peach
+    "#ff69a8",  # vivid rose pink
+    "#3dff9a",  # luminous mint green
+    "#9fc2ff",  # soft periwinkle sky
     "#ffe815",  # sunflower yellow
     "#ff9ec6",  # cotton candy rose
     "#5ce1e6",  # bright cyan aqua
@@ -58,20 +64,20 @@ DEFAULT_COLORS = [
     "#b8f28c",  # fresh lime mint
 ]
 
-# Editorial tilted column angles (degrees, PIL CCW positive) & anchor placements
-DEFAULT_ANGLES = [-9.0, 10.5, -3.5, 8.5, -10.0, -7.0, 9.0, -8.5, 6.0, -9.5, 7.5]
+# Editorial tilted column angles (degrees, PIL CCW positive) & balanced safe anchors
+DEFAULT_ANGLES = [-8.5, 9.5, -5.5, 8.0, -9.5, -6.5, 8.5, -7.5, 6.5, -9.0, 7.5]
 DEFAULT_ANCHORS = [
-    (0.55, 0.44),
-    (0.62, 0.45),
-    (0.50, 0.43),
-    (0.55, 0.41),
-    (0.52, 0.43),
-    (0.47, 0.42),
-    (0.57, 0.44),
-    (0.46, 0.45),
     (0.54, 0.43),
-    (0.48, 0.44),
-    (0.52, 0.44),
+    (0.58, 0.44),
+    (0.49, 0.42),
+    (0.54, 0.41),
+    (0.51, 0.43),
+    (0.47, 0.42),
+    (0.56, 0.43),
+    (0.46, 0.44),
+    (0.53, 0.42),
+    (0.48, 0.43),
+    (0.52, 0.43),
 ]
 
 VARIED_FOCUSES = [
@@ -89,17 +95,12 @@ VARIED_FOCUSES = [
 ]
 
 DEFAULT_ENTRIES = [
-    "QUIET / LIGHT / KEPT / INSIDE / THIS / FRAME|把此刻的微光|悄悄收进相册里",
-    "SMALL / MOMENTS / WORTH / HOLDING / ONTO|日常里的微小瞬间|都值得慢慢回味",
-    "WALKING / SLOWLY / THROUGH / THE / DAY|把脚步放慢一点|听见生活的呼吸",
-    "SOFT / COLORS / IN / ORDINARY / HOURS|寻常日子里的色彩|藏着温柔的甜",
-    "KEEPING / THIS / VIEW / FOR / LATER|留住眼前的风景|留给之后的自己",
-    "EVERY / CORNER / HOLDS / A / STORY|走过的每一个角落|都留下一句注脚",
-    "STILL / AIR / AND / A / CALM / HEART|安静下来的时候|世界也变得柔软",
-    "SAVING / ALL / THE / LITTLE / SPARKS|收集细碎的闪光|拼成完整的日记",
-    "HERE / IS / WHERE / TIME / PAUSED|时间在这里停顿|只剩下此刻刚好",
-    "GENTLE / DAYS / WRITTEN / IN / LIGHT|被光影写下的日子|每一页都有温度",
-    "SWEET / FRAGMENTS / OF / OUR / LIFE|在碎片生活里|埋藏不芽的甜",
+    "把此刻 / 的微光 / 悄悄 / 收进 / 这一帧|寻常日子里的片刻|也值得被温柔记住",
+    "慢下来 / 看看 / 眼前的 / 小世界|把细碎的生活折进相册|每一页都有余温",
+    "风吹过 / 街角时 / 留住 / 一点甜|走过的寻常路途|藏着刚好的心事",
+    "安静 / 停顿的 / 几秒钟 / 刚刚好|让时间稍微放慢|把这一刻留给以后",
+    "日常里 / 没说出口 / 的那句 / 很喜欢|平凡画面里的亮色|拼成完整的日记",
+    "把今天 / 看到的 / 颜色 / 写下来|零碎的小确幸|凑成不芽的甜",
 ]
 
 
@@ -144,6 +145,10 @@ def contains_cjk(text: str) -> bool:
     return False
 
 
+def is_video_path(path: Path) -> bool:
+    return path.suffix.lower() in VIDEO_EXTS
+
+
 def resolve_input_path(raw: str, field: str) -> Path:
     if not raw or not isinstance(raw, str):
         raise RenderError("MISSING_INPUT", f"Missing path for '{field}'.", f"Provide a valid relative path for '{field}'.")
@@ -161,7 +166,7 @@ def load_font(path: Path, size: int) -> tuple[ImageFont.FreeTypeFont, bool]:
             return ImageFont.truetype(str(path), max(10, int(size))), True
         except OSError:
             pass
-    for fallback in (FONT_SCHOOLBELL, FONT_INDIE, FONT_NOTO_SC):
+    for fallback in (FONT_KUAILE, FONT_LONGCANG, FONT_NOTO_SC, FONT_SCHOOLBELL, FONT_INDIE):
         if fallback.is_file():
             try:
                 return ImageFont.truetype(str(fallback), max(10, int(size))), True
@@ -199,25 +204,121 @@ def polish_photo(img: Image.Image) -> Image.Image:
     return img
 
 
-def wrap_vertical_column(text: str, max_chars_per_line: int = 10) -> list[str]:
-    """Wrap English phrase into tall narrow editorial diary column (4-8 lines)."""
+def polish_frame_array(arr_u8: np.ndarray) -> np.ndarray:
+    """Fast subtle editorial contrast/saturation polish for live video frames (float32 0..1)."""
+    f = arr_u8.astype(np.float32) / 255.0
+    f = np.clip((f - 0.5) * 1.04 + 0.5, 0.0, 1.0)
+    luma = (0.299 * f[..., 0] + 0.587 * f[..., 1] + 0.114 * f[..., 2])[..., None]
+    f = np.clip(luma + (f - luma) * 1.05, 0.0, 1.0)
+    return f
+
+
+def extract_video_first_frame(ffmpeg_bin: str, video_path: Path, focus: tuple[float, float]) -> np.ndarray:
+    """Extract and cover-crop the first frame of a video clip via ffmpeg (returns float32 HxWx3)."""
+    fx = float(np.clip(focus[0], 0.0, 1.0))
+    fy = float(np.clip(focus[1], 0.0, 1.0))
+    vf = (
+        f"scale={CANVAS_W}:{CANVAS_H}:force_original_aspect_ratio=increase,"
+        f"crop={CANVAS_W}:{CANVAS_H}:(iw-{CANVAS_W})*{fx:.3f}:(ih-{CANVAS_H})*{fy:.3f}"
+    )
+    cmd = [
+        ffmpeg_bin,
+        "-loglevel",
+        "error",
+        "-i",
+        str(video_path),
+        "-vf",
+        vf,
+        "-vframes",
+        "1",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "pipe:1",
+    ]
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, shell=False)
+    expected = CANVAS_W * CANVAS_H * 3
+    if res.returncode != 0 or len(res.stdout) < expected:
+        raise RenderError(
+            "INVALID_VIDEO",
+            f"Cannot decode video clip '{video_path.name}'.",
+            "Provide a valid H.264/MP4/MOV/WebM video clip or image file.",
+            {"stderr": res.stderr.decode("utf-8", errors="replace")[:300]},
+        )
+    arr = np.frombuffer(res.stdout[:expected], dtype=np.uint8).reshape((CANVAS_H, CANVAS_W, 3))
+    return polish_frame_array(arr)
+
+
+def open_video_page_stream(
+    ffmpeg_bin: str,
+    video_path: Path,
+    focus: tuple[float, float],
+    frames_needed: int,
+) -> subprocess.Popen[bytes]:
+    """Stream exact cover-cropped 30fps RGB24 frames for one video page, looping seamlessly if short."""
+    fx = float(np.clip(focus[0], 0.0, 1.0))
+    fy = float(np.clip(focus[1], 0.0, 1.0))
+    vf = (
+        f"fps={FPS},"
+        f"scale={CANVAS_W}:{CANVAS_H}:force_original_aspect_ratio=increase,"
+        f"crop={CANVAS_W}:{CANVAS_H}:(iw-{CANVAS_W})*{fx:.3f}:(ih-{CANVAS_H})*{fy:.3f}"
+    )
+    cmd = [
+        ffmpeg_bin,
+        "-loglevel",
+        "error",
+        "-stream_loop",
+        "-1",
+        "-i",
+        str(video_path),
+        "-vf",
+        vf,
+        "-vframes",
+        str(frames_needed),
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "pipe:1",
+    ]
+    return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, shell=False)
+
+
+def wrap_vertical_column(text: str, max_chars_per_line: int = 9) -> list[str]:
+    """Wrap Chinese or English phrase into a sleek tall stacked editorial diary column (4-6 lines)."""
     raw = text.strip()
     if not raw:
-        return ["QUIET", "MOMENT"]
-    # Explicit line breaks via '/' or '\n'
+        return ["此刻", "微光"]
     if "\n" in raw:
         lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
-        return [ln.upper() if not contains_cjk(ln) else ln for ln in lines[:10]]
+        return [ln if contains_cjk(ln) else ln.upper() for ln in lines[:8]]
     if "/" in raw:
         lines = [ln.strip() for ln in raw.split("/") if ln.strip()]
-        return [ln.upper() if not contains_cjk(ln) else ln for ln in lines[:10]]
+        return [ln if contains_cjk(ln) else ln.upper() for ln in lines[:8]]
 
     if contains_cjk(raw):
-        chunk = max(2, min(5, int(math.ceil(len(raw) / 5.0))))
-        return [raw[i : i + chunk] for i in range(0, len(raw), chunk)][:8]
+        # Split on natural Chinese pauses first, then keep each stacked line to 2-5 characters
+        clauses = [c.strip() for c in re.split(r"[，。！？、；\s]+", raw) if c.strip()]
+        lines: list[str] = []
+        for cl in clauses:
+            if len(cl) <= 5:
+                lines.append(cl)
+            else:
+                n_parts = max(2, int(math.ceil(len(cl) / 4.0)))
+                step = int(math.ceil(len(cl) / float(n_parts)))
+                for i in range(0, len(cl), step):
+                    lines.append(cl[i : i + step])
+        # If only 1-2 lines and >= 6 chars, break into balanced 2-4 char lines for tall column rhythm
+        if len(lines) <= 2 and len(raw) >= 6:
+            clean = re.sub(r"[，。！？、；\s]+", "", raw)
+            target_lines = 4 if len(clean) <= 12 else 5
+            step = max(2, int(math.ceil(len(clean) / float(target_lines))))
+            lines = [clean[i : i + step] for i in range(0, len(clean), step)]
+        return lines[:7]
 
     words = raw.upper().split()
-    lines: list[str] = []
+    lines_en: list[str] = []
     cur = ""
     for w in words:
         if not cur:
@@ -225,14 +326,13 @@ def wrap_vertical_column(text: str, max_chars_per_line: int = 10) -> list[str]:
         elif len(cur) + 1 + len(w) <= max_chars_per_line:
             cur = cur + " " + w
         else:
-            lines.append(cur)
+            lines_en.append(cur)
             cur = w
     if cur:
-        lines.append(cur)
-    # If too few lines (e.g. 2-3 words), split 1 word per line for tall vertical look
-    if len(lines) <= 3 and len(words) >= 4:
-        lines = words[:9]
-    return lines[:9]
+        lines_en.append(cur)
+    if len(lines_en) <= 3 and len(words) >= 4:
+        lines_en = words[:8]
+    return lines_en[:8]
 
 
 def parse_entry(raw_item: Any, idx: int) -> dict[str, Any]:
@@ -241,12 +341,20 @@ def parse_entry(raw_item: Any, idx: int) -> dict[str, Any]:
     default_anchor = DEFAULT_ANCHORS[idx % len(DEFAULT_ANCHORS)]
 
     if isinstance(raw_item, dict):
-        en = str(raw_item.get("en", raw_item.get("title", raw_item.get("column", "")))).strip()
+        col = str(
+            raw_item.get(
+                "column",
+                raw_item.get(
+                    "cn",
+                    raw_item.get("title", raw_item.get("en", "")),
+                ),
+            )
+        ).strip()
         line1 = str(raw_item.get("line1", raw_item.get("sub1", raw_item.get("cn1", "")))).strip()
         line2 = str(raw_item.get("line2", raw_item.get("sub2", raw_item.get("cn2", "")))).strip()
-        if not en and isinstance(raw_item.get("text"), str):
+        if not col and isinstance(raw_item.get("text"), str):
             parts = [p.strip() for p in raw_item["text"].split("|")]
-            en = parts[0] if len(parts) >= 1 else ""
+            col = parts[0] if len(parts) >= 1 else ""
             line1 = line1 or (parts[1] if len(parts) >= 2 else "")
             line2 = line2 or (parts[2] if len(parts) >= 3 else "")
         color = str(raw_item.get("color", default_color))
@@ -254,22 +362,22 @@ def parse_entry(raw_item: Any, idx: int) -> dict[str, Any]:
         x = float(raw_item.get("x", default_anchor[0]))
         y = float(raw_item.get("y", default_anchor[1]))
         return {
-            "en": en or "SWEET MOMENTS",
+            "column": col or "此刻 / 微光",
             "line1": line1,
             "line2": line2,
             "color": color,
-            "angle": float(np.clip(angle, -24.0, 24.0)),
-            "x": float(np.clip(x, 0.24, 0.78)),
-            "y": float(np.clip(y, 0.24, 0.66)),
+            "angle": float(np.clip(angle, -20.0, 20.0)),
+            "x": float(np.clip(x, 0.24, 0.76)),
+            "y": float(np.clip(y, 0.24, 0.64)),
         }
 
     s = str(raw_item).strip()
     parts = [p.strip() for p in s.split("|")]
-    en = parts[0] if len(parts) >= 1 and parts[0] else "SWEET MOMENTS"
+    col = parts[0] if len(parts) >= 1 and parts[0] else "此刻 / 微光"
     line1 = parts[1] if len(parts) >= 2 else ""
     line2 = parts[2] if len(parts) >= 3 else ""
     return {
-        "en": en,
+        "column": col,
         "line1": line1,
         "line2": line2,
         "color": default_color,
@@ -280,14 +388,25 @@ def parse_entry(raw_item: Any, idx: int) -> dict[str, Any]:
 
 
 def brighten_for_subtitle(rgb: tuple[int, int, int]) -> tuple[int, int, int]:
-    """Lift dark/saturated marker colors (like cobalt blue) slightly so small bottom subtitles stay crisp."""
+    """Lift darker marker colors (like cobalt blue) so delicate bottom diary notes stay crisp."""
     r, g, b = rgb
     luma = 0.299 * r + 0.587 * g + 0.114 * b
-    mix = 0.48 if luma < 145 else 0.22
+    mix = 0.50 if luma < 145 else 0.24
     nr = int(round(r * (1.0 - mix) + 255 * mix))
     ng = int(round(g * (1.0 - mix) + 252 * mix))
     nb = int(round(b * (1.0 - mix) + 245 * mix))
     return (nr, ng, nb)
+
+
+def select_column_font(has_cjk: bool, font_style: str) -> Path:
+    style = font_style.strip().lower()
+    if has_cjk:
+        if style in {"longcang", "brush", "calligraphy"}:
+            return FONT_LONGCANG
+        return FONT_KUAILE
+    if style in {"indie", "indieflower"}:
+        return FONT_INDIE
+    return FONT_SCHOOLBELL
 
 
 def render_page_overlay(
@@ -298,11 +417,11 @@ def render_page_overlay(
     w: int,
     h: int,
 ) -> tuple[np.ndarray, bool]:
-    """Pre-render static RGBA graphic overlay for a page (tilted column + bottom veil + subtitle)."""
+    """Pre-render static RGBA graphic overlay for a page with strict zero-clipping bounding-box clamping."""
     overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     all_ok = True
 
-    # 1. Subtle bottom gradient veil so delicate 2-line subtitle is always clean & legible
+    # 1. Subtle bottom gradient veil so delicate 2-line Chinese diary note is always clean & legible
     veil_h = int(round(h * 0.22))
     ys = np.linspace(0.0, 1.0, veil_h, dtype=np.float32)
     alpha_curve = (ys ** 1.75) * 0.46
@@ -313,20 +432,31 @@ def render_page_overlay(
     veil_rgba[..., 3] = np.clip(np.rint(alpha_curve[:, None] * 255.0), 0, 255).astype(np.uint8)
     overlay.alpha_composite(Image.fromarray(veil_rgba, mode="RGBA"), dest=(0, h - veil_h))
 
-    # 2. Tilted vertical handwritten English column (2x supersampled, sleek narrow a13 proportions)
+    # 2. Tilted vertical handwritten column (2x supersampled, authentic a13 marker feel)
     accent_rgb = parse_hex_color(entry["color"], (255, 240, 120))
-    lines = wrap_vertical_column(entry["en"], max_chars_per_line=9)
+    lines = wrap_vertical_column(entry["column"], max_chars_per_line=9)
     has_cjk_col = any(contains_cjk(ln) for ln in lines)
 
     ss = 2
-    col_font_path = FONT_NOTO_SC if has_cjk_col else (FONT_INDIE if font_style == "indie" else FONT_SCHOOLBELL)
-    # Sleek, tall, narrow editorial proportions matching a13 reference strip
-    base_fs = 52 if len(lines) <= 5 else (48 if len(lines) <= 7 else 44)
-    longest_len = max((len(ln) for ln in lines), default=6)
-    if longest_len >= 10:
-        base_fs = int(round(base_fs * 0.84))
-    elif longest_len >= 8:
-        base_fs = int(round(base_fs * 0.92))
+    col_font_path = select_column_font(has_cjk_col, font_style)
+    if has_cjk_col:
+        # Chunky, expressive handwritten Chinese vertical column matching a13's playful marker presence
+        base_fs = 62 if len(lines) <= 4 else (56 if len(lines) <= 5 else 50)
+        if col_font_path == FONT_LONGCANG:
+            base_fs = int(round(base_fs * 1.12))
+        longest_len = max((len(ln) for ln in lines), default=3)
+        if longest_len >= 6:
+            base_fs = int(round(base_fs * 0.80))
+        elif longest_len >= 5:
+            base_fs = int(round(base_fs * 0.88))
+    else:
+        base_fs = 52 if len(lines) <= 5 else (48 if len(lines) <= 7 else 44)
+        longest_len = max((len(ln) for ln in lines), default=6)
+        if longest_len >= 10:
+            base_fs = int(round(base_fs * 0.82))
+        elif longest_len >= 8:
+            base_fs = int(round(base_fs * 0.90))
+
     font_hi, ok1 = load_font(col_font_path, base_fs * ss)
     all_ok = all_ok and ok1
 
@@ -335,9 +465,9 @@ def render_page_overlay(
     line_metrics: list[tuple[str, int, int, int, int]] = []
     max_lw = 0
     total_lh = 0
-    line_gap = int(round(base_fs * 0.14 * ss))
+    line_gap = int(round(base_fs * (0.17 if has_cjk_col else 0.14) * ss))
     for ln in lines:
-        bb = tmp_draw.textbbox((0, 0), ln, font=font_hi, stroke_width=2)
+        bb = tmp_draw.textbbox((0, 0), ln, font=font_hi, stroke_width=2 * ss)
         lw = bb[2] - bb[0]
         lh = bb[3] - bb[1]
         line_metrics.append((ln, lw, lh, bb[0], bb[1]))
@@ -345,8 +475,8 @@ def render_page_overlay(
         total_lh += lh + line_gap
     total_lh = max(1, total_lh - line_gap)
 
-    # Extra generous canvas padding so jitter + shadow + stroke never clip inside box
-    pad = 64 * ss
+    # Extra generous padding so jitter + shadow + stroke NEVER clip inside pre-rotation sprite
+    pad = 84 * ss
     box_w = max_lw + pad * 2
     box_h = total_lh + pad * 2
 
@@ -355,47 +485,63 @@ def render_page_overlay(
     fg_layer = Image.new("RGBA", (box_w, box_h), (0, 0, 0, 0))
     fg_draw = ImageDraw.Draw(fg_layer)
 
+    stroke_w = max(1, int(round((1.1 if col_font_path == FONT_LONGCANG else 0.85) * ss)))
     cur_y = pad
     for li, (ln, lw, lh, bx0, by0) in enumerate(line_metrics):
-        jitter_x = int(round(math.sin((page_idx + 1) * 1.9 + li * 1.35) * 7.0 * ss))
+        jitter_x = int(round(math.sin((page_idx + 1) * 1.9 + li * 1.45) * 6.5 * ss))
         lx = int(round((box_w - lw) * 0.5)) - bx0 + jitter_x
         ly = cur_y - by0
-        sh_draw.text((lx + 3 * ss, ly + 4 * ss), ln, font=font_hi, fill=(8, 10, 16, 170), stroke_width=2 * ss, stroke_fill=(8, 10, 16, 135))
-        fg_draw.text((lx, ly), ln, font=font_hi, fill=(*accent_rgb, 252), stroke_width=max(1, int(0.9 * ss)), stroke_fill=(*accent_rgb, 252))
+        sh_draw.text(
+            (lx + 3 * ss, ly + 4 * ss),
+            ln,
+            font=font_hi,
+            fill=(8, 10, 16, 155),
+            stroke_width=2 * ss,
+            stroke_fill=(8, 10, 16, 120),
+        )
+        fg_draw.text(
+            (lx, ly),
+            ln,
+            font=font_hi,
+            fill=(*accent_rgb, 252),
+            stroke_width=stroke_w,
+            stroke_fill=(*accent_rgb, 252),
+        )
         cur_y += lh + line_gap
 
-    sh_blur = sh_layer.filter(ImageFilter.GaussianBlur(radius=3.5 * ss))
+    sh_blur = sh_layer.filter(ImageFilter.GaussianBlur(radius=4.0 * ss))
     col_hi = Image.alpha_composite(sh_blur, fg_layer)
 
-    # Rotate cleanly, crop to tight ink bbox, and guarantee safe max width (<= 52% of frame)
+    # Rotate with expand=True, crop to exact tight alpha bbox, and strictly clamp inside safe frame!
     angle = entry["angle"]
     col_rot_hi = col_hi.rotate(angle, resample=Image.Resampling.BICUBIC, expand=True)
     tight_bb = col_rot_hi.getbbox()
     if tight_bb is not None:
         col_rot_hi = col_rot_hi.crop(tight_bb)
 
-    lo_w = max(1, int(round(col_rot_hi.width / ss)))
-    lo_h = max(1, int(round(col_rot_hi.height / ss)))
-    max_allowed_w = int(round(w * 0.52))
-    max_allowed_h = int(round(h * 0.62))
-    fit_scale = min(1.0, max_allowed_w / max(1, lo_w), max_allowed_h / max(1, lo_h))
-    lo_w = max(1, int(round(lo_w * fit_scale)))
-    lo_h = max(1, int(round(lo_h * fit_scale)))
-    col_lo = col_rot_hi.resize((lo_w, lo_h), Image.Resampling.LANCZOS)
+    margin_x = 46
+    margin_top = 64
+    margin_bot = h - 178
+    max_allowed_w = min(int(round(w * 0.48)), w - 2 * margin_x)
+    max_allowed_h = min(int(round(h * 0.58)), margin_bot - margin_top)
 
-    # Clamp placement strictly inside safe margins so zero letters ever clip at frame borders
-    anchor_x = int(round(w * entry["x"]))
-    anchor_y = int(round(h * entry["y"]))
-    px = int(round(anchor_x - col_lo.width * 0.5))
-    py = int(round(anchor_y - col_lo.height * 0.5))
-    margin_x = 36
-    margin_top = 56
-    margin_bot = h - 170
-    px = max(margin_x, min(w - col_lo.width - margin_x, px))
-    py = max(margin_top, min(margin_bot - col_lo.height, py))
+    rot_w = max(1, int(round(col_rot_hi.width / ss)))
+    rot_h = max(1, int(round(col_rot_hi.height / ss)))
+    fit_scale = min(1.0, max_allowed_w / max(1, rot_w), max_allowed_h / max(1, rot_h))
+    rot_w = max(1, int(round(rot_w * fit_scale)))
+    rot_h = max(1, int(round(rot_h * fit_scale)))
+    col_lo = col_rot_hi.resize((rot_w, rot_h), Image.Resampling.LANCZOS)
+
+    # Clamp center strictly within [margin + rot_w/2, W - margin - rot_w/2] -> ZERO edge clipping!
+    cx = float(np.clip(w * entry["x"], margin_x + rot_w * 0.5, w - margin_x - rot_w * 0.5))
+    cy = float(np.clip(h * entry["y"], margin_top + rot_h * 0.5, margin_bot - rot_h * 0.5))
+    px = int(round(cx - rot_w * 0.5))
+    py = int(round(cy - rot_h * 0.5))
+    px = max(margin_x, min(w - margin_x - rot_w, px))
+    py = max(margin_top, min(margin_bot - rot_h, py))
     overlay.alpha_composite(col_lo, dest=(px, py))
 
-    # 3. Delicate two-line bottom subtitle (Chinese/English)
+    # 3. Clean delicate two-line bottom Chinese diary note (NotoSansSC-Bold, strictly inside margins)
     sub_lines = [s for s in (entry.get("line1", ""), entry.get("line2", "")) if s]
     if sub_lines:
         sub_rgb = brighten_for_subtitle(accent_rgb)
@@ -403,12 +549,20 @@ def render_page_overlay(
         sub_font, ok2 = load_font(FONT_NOTO_SC, sub_fs)
         all_ok = all_ok and ok2
 
+        # Auto-fit subtitle font size if a long line is passed so it never clips left/right
+        max_sub_w = w - 84
+        for _ in range(8):
+            widest = max(tmp_draw.textbbox((0, 0), sln, font=sub_font)[2] for sln in sub_lines[:2])
+            if widest <= max_sub_w or sub_fs <= 15:
+                break
+            sub_fs -= 1
+            sub_font, _ = load_font(FONT_NOTO_SC, sub_fs)
+
         sub_layer = Image.new("RGBA", (w, 160), (0, 0, 0, 0))
         sub_sh = Image.new("RGBA", (w, 160), (0, 0, 0, 0))
         sd = ImageDraw.Draw(sub_layer)
         shd = ImageDraw.Draw(sub_sh)
 
-        # Position centered or gently offset horizontally for editorial variety (like a13)
         sub_y0 = 56 if len(sub_lines) == 1 else 36
         for si, sln in enumerate(sub_lines[:2]):
             bb = sd.textbbox((0, 0), sln, font=sub_font)
@@ -420,7 +574,7 @@ def render_page_overlay(
         sub_comp = Image.alpha_composite(sub_sh.filter(ImageFilter.GaussianBlur(radius=2.2)), sub_layer)
         overlay.alpha_composite(sub_comp, dest=(0, h - 148))
 
-    # 4. Ultra-subtle minimalist editorial page index at top margin (like a13 film micro-header)
+    # 4. Ultra-subtle minimalist editorial page index at top margin
     micro_font, _ = load_font(FONT_NOTO_SC, 14)
     idx_label = f"{page_idx + 1:02d} / {total_pages:02d}"
     md = ImageDraw.Draw(overlay)
@@ -437,12 +591,11 @@ def quintic_ease_in_out(t: float) -> float:
 
 
 def sample_ken_burns(photo_rgb: Image.Image, prog: float, zoom_amount: float = 0.032, pan_dir: int = 1) -> np.ndarray:
-    """Fast subtle Ken Burns push-in on an oversampled (1.06x) base photo."""
+    """Fast subtle Ken Burns push-in on an oversampled (1.07x) base photo."""
     ow, oh = photo_rgb.size
     scale = 1.0 + zoom_amount * prog
     crop_w = CANVAS_W / scale
     crop_h = CANVAS_H / scale
-    # Map into oversampled base dimensions
     base_scale = ow / CANVAS_W
     cw = crop_w * base_scale
     ch = crop_h * base_scale
@@ -473,7 +626,6 @@ def slide_horizontal(curr_u8: np.ndarray, next_u8: np.ndarray, u: float) -> np.n
     out[:, :split_x] = curr_u8[:, shift:]
     out[:, split_x:] = next_u8[:, :shift]
 
-    # Delicate vertical seam gradient shadow along the leading edge of the incoming page
     sw = min(22, split_x)
     if sw > 2:
         grad = np.linspace(0.0, 0.34, sw, dtype=np.float32)[None, :, None]
@@ -482,7 +634,7 @@ def slide_horizontal(curr_u8: np.ndarray, next_u8: np.ndarray, u: float) -> np.n
     return out
 
 
-def make_qa_contact_sheet(frames: list[tuple[int, float, np.ndarray]], out_path: Path) -> None:
+def make_qa_contact_sheet(frames: list[tuple[int, float, str, np.ndarray]], out_path: Path) -> None:
     cols, rows = 3, 2
     tile_w, tile_h = 360, 480
     hdr_h = 32
@@ -493,12 +645,12 @@ def make_qa_contact_sheet(frames: list[tuple[int, float, np.ndarray]], out_path:
     draw = ImageDraw.Draw(sheet)
     label_font, _ = load_font(FONT_NOTO_SC, 16)
 
-    for idx, (fidx, tsec, arr) in enumerate(frames[:6]):
+    for idx, (fidx, tsec, tag, arr) in enumerate(frames[:6]):
         r, c = divmod(idx, cols)
         ox = gap + c * (tile_w + gap)
         oy = gap + r * (tile_h + hdr_h + gap)
         draw.rectangle([ox, oy, ox + tile_w, oy + hdr_h], fill=(28, 28, 36))
-        draw.text((ox + 10, oy + 6), f"f{fidx:04d}  |  t={tsec:.2f}s", font=label_font, fill=(240, 240, 246))
+        draw.text((ox + 10, oy + 6), f"{tag} | f{fidx:04d} ({tsec:.2f}s)", font=label_font, fill=(240, 240, 246))
         thumb = Image.fromarray(arr).resize((tile_w, tile_h), Image.Resampling.LANCZOS)
         sheet.paste(thumb, (ox, oy + hdr_h))
 
@@ -507,27 +659,40 @@ def make_qa_contact_sheet(frames: list[tuple[int, float, np.ndarray]], out_path:
 
 
 def run_render(cfg: dict[str, Any], out_dir: Path) -> dict[str, Any]:
-    photos_raw = cfg.get("photos")
-    if isinstance(photos_raw, str):
-        photos_list = [photos_raw]
-    elif isinstance(photos_raw, list) and photos_raw:
-        photos_list = [str(p).strip() for p in photos_raw if str(p).strip()]
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        raise RenderError("FFMPEG_NOT_FOUND", "ffmpeg is not installed in PATH.", "Ensure ffmpeg is available in the sandbox.")
+
+    # Accept mixed photos and/or video clips via `media` or `photos` (unlimited 1..N count)
+    raw_media = cfg.get("media") if cfg.get("media") is not None else cfg.get("photos")
+    if isinstance(raw_media, str):
+        media_list = [raw_media.strip()] if raw_media.strip() else []
+    elif isinstance(raw_media, list) and raw_media:
+        media_list = [str(p).strip() for p in raw_media if str(p).strip()]
     else:
-        single = cfg.get("photo") or cfg.get("source")
-        photos_list = [str(single).strip()] if single else []
+        single = cfg.get("photo") or cfg.get("video") or cfg.get("source")
+        media_list = [str(single).strip()] if single else []
 
-    if not photos_list:
-        raise RenderError("MISSING_PHOTOS", "At least one photo path is required in `photos`.", "Pass `photos: [\"inputs/p1.jpg\", ...]`.")
+    if not media_list:
+        raise RenderError("MISSING_MEDIA", "At least one photo or video path is required.", "Pass 1..N relative paths in `photos` or `media`.")
 
-    resolved_paths = [resolve_input_path(p, f"photos[{i}]") for i, p in enumerate(photos_list)]
+    resolved_paths = [resolve_input_path(p, f"photos[{i}]") for i, p in enumerate(media_list)]
 
-    # Load unique source images once
-    src_images: list[Image.Image] = []
+    # Load images once; register videos cleanly (validated via ffmpeg first-frame extraction)
+    src_items: list[dict[str, Any]] = []
+    photo_count = 0
+    video_count = 0
     for i, p in enumerate(resolved_paths):
-        try:
-            src_images.append(ImageOps.exif_transpose(Image.open(p)).convert("RGB"))
-        except Exception as exc:
-            raise RenderError("INVALID_PHOTO", f"Cannot decode photos[{i}]: {exc}", "Provide valid JPG/PNG/WebP images.")
+        if is_video_path(p):
+            src_items.append({"kind": "video", "path": p})
+            video_count += 1
+        else:
+            try:
+                img = ImageOps.exif_transpose(Image.open(p)).convert("RGB")
+            except Exception as exc:
+                raise RenderError("INVALID_PHOTO", f"Cannot decode photos[{i}]: {exc}", "Provide valid JPG/PNG/WebP images or MP4/MOV clips.")
+            src_items.append({"kind": "photo", "image": img, "path": p})
+            photo_count += 1
 
     # Parse entries / text
     raw_entries = cfg.get("entries") or cfg.get("text") or cfg.get("pages_text")
@@ -541,23 +706,23 @@ def run_render(cfg: dict[str, Any], out_dir: Path) -> dict[str, Any]:
     full_reel = bool(cfg.get("full_reel", False))
     explicit_pages = cfg.get("pages")
     if explicit_pages is not None:
-        num_pages = int(np.clip(int(explicit_pages), 1, 20))
+        num_pages = max(1, int(explicit_pages))
     elif full_reel:
-        num_pages = MAX_DEFAULT_PAGES
+        num_pages = max(len(src_items), FULL_REEL_MIN_PAGES)
     else:
-        num_pages = int(np.clip(max(len(src_images), len(raw_list)), 1, MAX_DEFAULT_PAGES))
+        num_pages = max(1, max(len(src_items), len(raw_list)))
 
     if "frames_per_page" in cfg:
-        frames_per_page = int(np.clip(int(cfg["frames_per_page"]), 30, 180))
+        frames_per_page = int(np.clip(int(cfg["frames_per_page"]), 30, 240))
     elif "seconds_per_page" in cfg:
-        frames_per_page = int(np.clip(round(float(cfg["seconds_per_page"]) * FPS), 30, 180))
+        frames_per_page = int(np.clip(round(float(cfg["seconds_per_page"]) * FPS), 30, 240))
     else:
         frames_per_page = DEFAULT_FRAMES_PER_PAGE
 
     slide_frames = int(np.clip(int(cfg.get("slide_frames", DEFAULT_SLIDE_FRAMES)), 6, max(6, frames_per_page // 3)))
-    font_style = str(cfg.get("font_style", "schoolbell")).strip().lower()
+    font_style = str(cfg.get("font_style", "kuaile")).strip().lower()
 
-    # Optional per-photo focuses
+    # Optional per-page focuses
     focus_cfg = cfg.get("focus")
     user_focuses: list[tuple[float, float]] = []
     if isinstance(focus_cfg, list) and focus_cfg:
@@ -568,24 +733,31 @@ def run_render(cfg: dict[str, Any], out_dir: Path) -> dict[str, Any]:
                 if isinstance(f, (list, tuple)) and len(f) >= 2:
                     user_focuses.append((float(f[0]), float(f[1])))
 
-    # Build per-page base photos (oversampled 1.07x for smooth Ken Burns) & pre-rendered overlays
+    # Build per-page media specs & pre-rendered graphic overlays
     os_w = int(round(CANVAS_W * 1.07))
     os_h = int(round(CANVAS_H * 1.07))
-    page_photos: list[Image.Image] = []
+    page_specs: list[dict[str, Any]] = []
     page_overlays: list[np.ndarray] = []
     glyph_ok = True
 
     for i in range(num_pages):
-        src_idx = i % len(src_images)
-        cycle_num = i // len(src_images)
+        src_idx = i % len(src_items)
+        cycle_num = i // len(src_items)
         if i < len(user_focuses):
             foc = user_focuses[i]
         elif cycle_num == 0 and src_idx < len(user_focuses):
             foc = user_focuses[src_idx]
         else:
             foc = VARIED_FOCUSES[i % len(VARIED_FOCUSES)]
-        base_img = polish_photo(cover_crop_image(src_images[src_idx], os_w, os_h, foc))
-        page_photos.append(base_img)
+
+        item = src_items[src_idx]
+        if item["kind"] == "photo":
+            base_img = polish_photo(cover_crop_image(item["image"], os_w, os_h, foc))
+            first_f = sample_ken_burns(base_img, 0.0, zoom_amount=0.032, pan_dir=(1 if i % 2 == 0 else -1))
+            page_specs.append({"kind": "photo", "image": base_img, "first_frame": first_f})
+        else:
+            first_f = extract_video_first_frame(ffmpeg_bin, item["path"], foc)
+            page_specs.append({"kind": "video", "path": item["path"], "focus": foc, "first_frame": first_f})
 
         raw_item = raw_list[i] if i < len(raw_list) else DEFAULT_ENTRIES[i % len(DEFAULT_ENTRIES)]
         entry = parse_entry(raw_item, i)
@@ -612,10 +784,6 @@ def run_render(cfg: dict[str, Any], out_dir: Path) -> dict[str, Any]:
                     audio_input_path = cand
                     audio_source = "reference_bgm"
                     break
-
-    ffmpeg_bin = shutil.which("ffmpeg")
-    if not ffmpeg_bin:
-        raise RenderError("FFMPEG_NOT_FOUND", "ffmpeg is not installed in PATH.", "Ensure ffmpeg is available in the sandbox.")
 
     outputs_dir = out_dir / "outputs"
     work_dir = out_dir / "work"
@@ -649,52 +817,95 @@ def run_render(cfg: dict[str, Any], out_dir: Path) -> dict[str, Any]:
         cmd.append("-an")
     cmd.append(str(mp4_path))
 
-    # Choose 6 distinct representative QA frames (pages + smooth slide transitions, zero duplicate pages)
-    qa_set: set[int] = set()
+    # Choose 6 clean QA frames: prioritize static mid-page frames across pages + 1 labeled slide frame
+    qa_plan: dict[int, str] = {}
     if num_pages == 1:
-        for frac in (0.10, 0.28, 0.45, 0.62, 0.78, 0.92):
-            qa_set.add(int(round(frac * (total_frames - 1))))
+        for k, frac in enumerate((0.10, 0.28, 0.45, 0.62, 0.78, 0.92)):
+            qa_plan[int(round(frac * (total_frames - 1)))] = f"P1-{k + 1}"
     elif num_pages <= 5:
         for p_idx in range(num_pages):
-            qa_set.add(p_idx * frames_per_page + int(frames_per_page * 0.40))
-        for p_idx in range(num_pages - 1):
-            if len(qa_set) < 6:
-                qa_set.add((p_idx + 1) * frames_per_page - slide_frames // 2)
-        while len(qa_set) < 6:
-            qa_set.add(min(total_frames - 1, (len(qa_set) * total_frames) // 7))
+            mid_f = p_idx * frames_per_page + int(frames_per_page * 0.38)
+            kind_lbl = "Vid" if page_specs[p_idx]["kind"] == "video" else "Img"
+            qa_plan[mid_f] = f"P{p_idx + 1} {kind_lbl}"
+        # Add 1 clearly labeled horizontal slide transition
+        if len(qa_plan) < 6:
+            sl_f = frames_per_page - slide_frames // 2
+            qa_plan[sl_f] = "Slide P1>2"
+        # Add 1 late-page frame (e.g. showing live video motion or final page push-in)
+        if len(qa_plan) < 6:
+            late_p = num_pages - 1
+            late_f = late_p * frames_per_page + int(frames_per_page * 0.76)
+            kind_lbl = "Vid" if page_specs[late_p]["kind"] == "video" else "Img"
+            qa_plan[late_f] = f"P{late_p + 1} {kind_lbl}+"
+        while len(qa_plan) < 6:
+            cand = min(total_frames - 1, (len(qa_plan) * total_frames) // 7)
+            if cand not in qa_plan:
+                qa_plan[cand] = f"Frame {len(qa_plan) + 1}"
     else:
         sample_pages = sorted({int(round(k * (num_pages - 1) / 4.0)) for k in range(5)})
         for p_idx in sample_pages:
-            qa_set.add(p_idx * frames_per_page + int(frames_per_page * 0.40))
-        qa_set.add(frames_per_page - slide_frames // 2)
-        while len(qa_set) < 6:
-            qa_set.add(min(total_frames - 1, (len(qa_set) * total_frames) // 7))
+            mid_f = p_idx * frames_per_page + int(frames_per_page * 0.38)
+            kind_lbl = "Vid" if page_specs[p_idx]["kind"] == "video" else "Img"
+            qa_plan[mid_f] = f"P{p_idx + 1} {kind_lbl}"
+        sl_f = frames_per_page - slide_frames // 2
+        qa_plan[sl_f] = "Slide P1>2"
 
-    qa_frames: list[tuple[int, float, np.ndarray]] = []
+    qa_frames: list[tuple[int, float, str, np.ndarray]] = []
+    frame_bytes_len = CANVAS_W * CANVAS_H * 3
 
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE, shell=False)
     assert proc.stdin is not None
     try:
-        for f_idx in range(total_frames):
-            page_idx = f_idx // frames_per_page
-            local_f = f_idx % frames_per_page
-            prog = local_f / max(1, frames_per_page - 1)
+        for page_idx in range(num_pages):
+            spec = page_specs[page_idx]
             pan_dir = 1 if (page_idx % 2 == 0) else -1
-            curr_photo = sample_ken_burns(page_photos[page_idx], prog, zoom_amount=0.032, pan_dir=pan_dir)
-            curr_u8 = composite_page_frame(curr_photo, page_overlays[page_idx])
 
-            if page_idx < num_pages - 1 and local_f >= (frames_per_page - slide_frames):
-                slide_u = (local_f - (frames_per_page - slide_frames) + 1) / float(slide_frames)
-                next_idx = page_idx + 1
-                next_photo = sample_ken_burns(page_photos[next_idx], 0.0, zoom_amount=0.032, pan_dir=(1 if next_idx % 2 == 0 else -1))
-                next_u8 = composite_page_frame(next_photo, page_overlays[next_idx])
-                frame_u8 = slide_horizontal(curr_u8, next_u8, slide_u)
-            else:
-                frame_u8 = curr_u8
+            vid_proc: subprocess.Popen[bytes] | None = None
+            last_vid_f: np.ndarray = spec["first_frame"]
+            if spec["kind"] == "video":
+                vid_proc = open_video_page_stream(ffmpeg_bin, spec["path"], spec["focus"], frames_per_page)
 
-            proc.stdin.write(frame_u8.tobytes())
-            if f_idx in qa_set:
-                qa_frames.append((f_idx, f_idx / FPS, frame_u8.copy()))
+            try:
+                for local_f in range(frames_per_page):
+                    f_idx = page_idx * frames_per_page + local_f
+                    prog = local_f / max(1, frames_per_page - 1)
+
+                    if spec["kind"] == "photo":
+                        curr_photo = sample_ken_burns(spec["image"], prog, zoom_amount=0.032, pan_dir=pan_dir)
+                    else:
+                        assert vid_proc is not None and vid_proc.stdout is not None
+                        raw_buf = vid_proc.stdout.read(frame_bytes_len)
+                        if len(raw_buf) == frame_bytes_len:
+                            arr_u8 = np.frombuffer(raw_buf, dtype=np.uint8).reshape((CANVAS_H, CANVAS_W, 3))
+                            last_vid_f = polish_frame_array(arr_u8)
+                        curr_photo = last_vid_f
+
+                    curr_u8 = composite_page_frame(curr_photo, page_overlays[page_idx])
+
+                    if page_idx < num_pages - 1 and local_f >= (frames_per_page - slide_frames):
+                        slide_u = (local_f - (frames_per_page - slide_frames) + 1) / float(slide_frames)
+                        next_idx = page_idx + 1
+                        next_u8 = composite_page_frame(page_specs[next_idx]["first_frame"], page_overlays[next_idx])
+                        frame_u8 = slide_horizontal(curr_u8, next_u8, slide_u)
+                    else:
+                        frame_u8 = curr_u8
+
+                    proc.stdin.write(frame_u8.tobytes())
+                    if f_idx in qa_plan:
+                        qa_frames.append((f_idx, f_idx / FPS, qa_plan[f_idx], frame_u8.copy()))
+            finally:
+                if vid_proc is not None:
+                    try:
+                        if vid_proc.stdout:
+                            vid_proc.stdout.close()
+                        if vid_proc.stderr:
+                            vid_proc.stderr.close()
+                        vid_proc.wait(timeout=5)
+                    except Exception:
+                        try:
+                            vid_proc.kill()
+                        except Exception:
+                            pass
 
         proc.stdin.close()
         stderr_bytes = proc.stderr.read() if proc.stderr else b""
@@ -743,7 +954,10 @@ def run_render(cfg: dict[str, Any], out_dir: Path) -> dict[str, Any]:
             "pages": num_pages,
             "frames_per_page": frames_per_page,
             "slide_frames": slide_frames,
-            "photo_count": len(src_images),
+            "photo_count": photo_count,
+            "video_count": video_count,
+            "media_count": len(src_items),
+            "font_style": font_style,
             "audio_source": audio_source,
         },
         "checks": {
