@@ -5,7 +5,8 @@ Generates an 810x1080 (3:4) @ 30fps H.264 MP4 horizontal-sliding photo & video d
   - Unlimited 1..N mixed photo & video support (photos use gentle Ken Burns push-in; video clips
     decode live 30fps frames cleanly via ffmpeg with automatic seamless looping if shorter than page).
   - Authentic tilted handwritten Chinese vertical column (ZCOOLKuaiLe / LongCang, 2x supersampled)
-    with full English handwriting fallback (Schoolbell / IndieFlower), cycling vivid marker colors
+    with tall narrow sketchy all-caps English handwriting default (AmaticSC-Bold, plus optional
+    Schoolbell / IndieFlower), cycling vivid marker colors
     (#fff078, #3a6bff, #ff9e5e, #ff69a8, #3dff9a, #9fc2ff) and strictly clamped inside safe margins
     for guaranteed ZERO edge clipping.
   - Clean two-line Chinese diary note (NotoSansSC-Bold) over a delicate bottom dark veil.
@@ -46,6 +47,7 @@ FONTS_DIR = SKILL_ROOT / "assets" / "fonts"
 FONT_KUAILE = FONTS_DIR / "ZCOOLKuaiLe-Regular.ttf"
 FONT_LONGCANG = FONTS_DIR / "LongCang-Regular.ttf"
 FONT_NOTO_SC = FONTS_DIR / "NotoSansSC-Bold.ttf"
+FONT_AMATIC = FONTS_DIR / "AmaticSC-Bold.ttf"
 FONT_SCHOOLBELL = FONTS_DIR / "Schoolbell-Regular.ttf"
 FONT_INDIE = FONTS_DIR / "IndieFlower-Regular.ttf"
 
@@ -166,7 +168,7 @@ def load_font(path: Path, size: int) -> tuple[ImageFont.FreeTypeFont, bool]:
             return ImageFont.truetype(str(path), max(10, int(size))), True
         except OSError:
             pass
-    for fallback in (FONT_KUAILE, FONT_LONGCANG, FONT_NOTO_SC, FONT_SCHOOLBELL, FONT_INDIE):
+    for fallback in (FONT_KUAILE, FONT_LONGCANG, FONT_NOTO_SC, FONT_AMATIC, FONT_SCHOOLBELL, FONT_INDIE):
         if fallback.is_file():
             try:
                 return ImageFont.truetype(str(fallback), max(10, int(size))), True
@@ -404,9 +406,11 @@ def select_column_font(has_cjk: bool, font_style: str) -> Path:
         if style in {"longcang", "brush", "calligraphy"}:
             return FONT_LONGCANG
         return FONT_KUAILE
+    if style == "schoolbell":
+        return FONT_SCHOOLBELL
     if style in {"indie", "indieflower"}:
         return FONT_INDIE
-    return FONT_SCHOOLBELL
+    return FONT_AMATIC
 
 
 def render_page_overlay(
@@ -456,6 +460,9 @@ def render_page_overlay(
             base_fs = int(round(base_fs * 0.82))
         elif longest_len >= 8:
             base_fs = int(round(base_fs * 0.90))
+        if col_font_path == FONT_AMATIC:
+            # Amatic SC is tall & narrow; scale ~1.22x larger to match a13's sketchy all-caps silhouette
+            base_fs = int(round(base_fs * 1.22))
 
     font_hi, ok1 = load_font(col_font_path, base_fs * ss)
     all_ok = all_ok and ok1
@@ -465,7 +472,12 @@ def render_page_overlay(
     line_metrics: list[tuple[str, int, int, int, int]] = []
     max_lw = 0
     total_lh = 0
-    line_gap = int(round(base_fs * (0.17 if has_cjk_col else 0.14) * ss))
+    if has_cjk_col:
+        line_gap = int(round(base_fs * 0.17 * ss))
+    elif col_font_path == FONT_AMATIC:
+        line_gap = int(round(base_fs * 0.10 * ss))
+    else:
+        line_gap = int(round(base_fs * 0.14 * ss))
     for ln in lines:
         bb = tmp_draw.textbbox((0, 0), ln, font=font_hi, stroke_width=2 * ss)
         lw = bb[2] - bb[0]
@@ -485,7 +497,12 @@ def render_page_overlay(
     fg_layer = Image.new("RGBA", (box_w, box_h), (0, 0, 0, 0))
     fg_draw = ImageDraw.Draw(fg_layer)
 
-    stroke_w = max(1, int(round((1.1 if col_font_path == FONT_LONGCANG else 0.85) * ss)))
+    if col_font_path == FONT_LONGCANG:
+        stroke_w = max(1, int(round(1.1 * ss)))
+    elif col_font_path == FONT_AMATIC:
+        stroke_w = max(1, int(round(1.0 * ss)))
+    else:
+        stroke_w = max(1, int(round(0.85 * ss)))
     cur_y = pad
     for li, (ln, lw, lh, bx0, by0) in enumerate(line_metrics):
         jitter_x = int(round(math.sin((page_idx + 1) * 1.9 + li * 1.45) * 6.5 * ss))

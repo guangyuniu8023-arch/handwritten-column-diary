@@ -18,7 +18,7 @@
 | `full_reel` | `boolean` | 否 | `false` | 设为 `true` 且未显式指定 `pages` 时，至少渲染 11 页（若素材多于 11 则按实际素材数渲染）。 |
 | `seconds_per_page` | `number` | 否 | `2.667` | 每页停留与滑出总时长（默认 80 帧 @ 30fps；亦支持整数 `frames_per_page`，范围 `30..240`）。 |
 | `slide_frames` | `integer` | 否 | `12` | 每页末尾五次平滑（quintic ease-in-out）横滑翻页帧数（范围 `6..frames_per_page//3`）。 |
-| `font_style` | `string` | 否 | `"kuaile"` | 手写竖栏字形：中文支持 `"kuaile"`（`ZCOOLKuaiLe-Regular.ttf`，马克笔俏皮手写）与 `"longcang"`（`LongCang-Regular.ttf`，毛笔手写体）；英文自动支持 `"schoolbell"` 与 `"indie"`。 |
+| `font_style` | `string` | 否 | `"kuaile"` | 手写竖栏字形：中文支持 `"kuaile"`（`ZCOOLKuaiLe-Regular.ttf`，马克笔俏皮手写）与 `"longcang"`（`LongCang-Regular.ttf`，毛笔手写体）；英文条目默认使用 `"amatic"`（`AmaticSC-Bold.ttf`，瘦高全大写马克笔手写体），亦可选 `"schoolbell"` 与 `"indie"`。 |
 | `focus` | `number[][]` | 否 | 自动错位焦点 | 可选每页裁切焦点 `[[fx, fy], ...]`（0～1 归一化）。 |
 | `audio_mode` | `string` | 否 | `"reference"` | `"reference"` 优先使用 `bgm_path` 或随包参考音轨，无音轨文件时输出干净无声 MP4（`-an`）；`"mute"` 强制静音。 |
 | `bgm_path` | `string` | 否 | `null` | 可选本地背景音乐工作区相对路径（支持 `.m4a` / `.mp3` / `.wav`）。 |
@@ -43,4 +43,4 @@ python3 '<包路径>/scripts/render.py' --out 'work_diary' --config-json '{"phot
 - `MISSING_MEDIA` / `FILE_NOT_FOUND` / `INVALID_PHOTO` / `INVALID_VIDEO` / `REMOTE_URL_FORBIDDEN`：检查素材投放与工作区相对路径。
 - `INVALID_JSON` / `INVALID_CONFIG`：核对 `--config-json` 合法 JSON 语法。
 - `FFMPEG_NOT_FOUND` / `FFMPEG_ENCODE_FAILED`：确认沙箱 `ffmpeg` 与可选音频文件格式有效。
-- 随包字体 `ZCOOLKuaiLe-Regular.ttf`、`LongCang-Regular.ttf`、`NotoSansSC-Bold.ttf`、`Schoolbell-Regular.ttf`、`IndieFlower-Regular.ttf` 均采用 SIL Open Font License 1.1（完整授权见 `assets/fonts/OFL.txt`）。
+- 随包字体 `ZCOOLKuaiLe-Regular.ttf`、`LongCang-Regular.ttf`、`NotoSansSC-Bold.ttf`、`AmaticSC-Bold.ttf`、`Schoolbell-Regular.ttf`、`IndieFlower-Regular.ttf` 均采用 SIL Open Font License 1.1（完整授权见 `assets/fonts/OFL.txt`）。

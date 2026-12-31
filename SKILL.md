@@ -22,7 +22,7 @@ license: "MIT"
 
 - 完整参数、字体选项与错误码说明：[参数与配置说明](references/params.md)
 - 固定离线渲染脚本：`scripts/render.py`
-- 内置开源字体与授权：`assets/fonts/ZCOOLKuaiLe-Regular.ttf`、`assets/fonts/LongCang-Regular.ttf`、`assets/fonts/NotoSansSC-Bold.ttf`、`assets/fonts/Schoolbell-Regular.ttf`、`assets/fonts/IndieFlower-Regular.ttf`、`assets/fonts/OFL.txt`
+- 内置开源字体与授权：`assets/fonts/ZCOOLKuaiLe-Regular.ttf`、`assets/fonts/LongCang-Regular.ttf`、`assets/fonts/NotoSansSC-Bold.ttf`、`assets/fonts/AmaticSC-Bold.ttf`、`assets/fonts/Schoolbell-Regular.ttf`、`assets/fonts/IndieFlower-Regular.ttf`、`assets/fonts/OFL.txt`
 
 ## 执行步骤
 
@@ -33,7 +33,7 @@ license: "MIT"
      - 若用户明确指定要英文手写竖栏，也可直接传英文短句（自动切换英文手写体）。
      - **禁止盲套与画面无关的陈词滥调**（如室内照片硬写海浪夕阳、阴天街景硬写骄阳蓝天）；
      - **禁止写直白低幼的物体标签**（如 `"一杯饮料"`、`"一只小狗"`），用克制、鲜活、有生活温度的 4～6 行中文手写短诗呼应画面情绪；底部双行中文小注每行 6～14 字。
-   - 可选调整 `font_style`（中文默认 `"kuaile"` 马克笔手写风，亦可选 `"longcang"` 毛笔手写风；英文可选 `"schoolbell"` / `"indie"`）、`seconds_per_page`、`pages`、`focus`（详见 [参数与配置说明](references/params.md)）。
+   - 可选调整 `font_style`（中文默认 `"kuaile"` 马克笔手写风，亦可选 `"longcang"` 毛笔手写风；英文默认 `"amatic"` 修长瘦高全大写马克笔手写体 `AmaticSC-Bold.ttf`，亦可选 `"schoolbell"` / `"indie"`）、`seconds_per_page`、`pages`、`focus`（详见 [参数与配置说明](references/params.md)）。
 
 2. **投放真实文件至沙箱工作区。**
    - 将用户全部图片/视频素材（及可选本地 `bgm_path`）与完整 Skill 包投放至**沙箱工作区**，JSON 内一律填写工作区相对路径。
